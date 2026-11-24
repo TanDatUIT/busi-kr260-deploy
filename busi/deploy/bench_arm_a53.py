@@ -79,16 +79,21 @@ def _sigmoid(x: np.ndarray) -> np.ndarray:
 
 
 def _conv5_s2_same_fp32(x: np.ndarray, w_flat: np.ndarray, b: np.ndarray, relu: bool) -> np.ndarray:
-    """Optimized 5x5 stride-2 'same' Conv2D via zero-copy sliding_window_view + BLAS SGEMM."""
+    """Optimized 5x5 stride-2 'same' Conv2D via zero-copy as_strided (NumPy 1.16+) + BLAS SGEMM."""
     h, w, cin = x.shape
     hout, wout = (h + 1) // 2, (w + 1) // 2
     pt = max((hout - 1) * 2 + 5 - h, 0)
     pl = max((wout - 1) * 2 + 5 - w, 0)
     pad_t, pad_b = pt // 2, pt - pt // 2
     pad_l, pad_r = pl // 2, pl - pl // 2
-    xp = np.pad(x, ((pad_t, pad_b), (pad_l, pad_r), (0, 0)), mode="constant")
-    win = np.lib.stride_tricks.sliding_window_view(xp, (5, 5), axis=(0, 1))[::2, ::2]
-    cols = np.ascontiguousarray(win.transpose(0, 1, 3, 4, 2).reshape(hout * wout, 25 * cin))
+    xp = np.ascontiguousarray(np.pad(x, ((pad_t, pad_b), (pad_l, pad_r), (0, 0)), mode="constant"))
+    s0, s1, s2 = xp.strides
+    win = np.lib.stride_tricks.as_strided(
+        xp,
+        shape=(hout, wout, 5, 5, cin),
+        strides=(s0 * 2, s1 * 2, s0, s1, s2),
+    )
+    cols = np.ascontiguousarray(win.reshape(hout * wout, 25 * cin))
     out = (cols @ w_flat).reshape(hout, wout, -1) + b[None, None, :]
     if relu:
         np.maximum(out, 0.0, out=out)
@@ -433,9 +438,11 @@ def main() -> int:
     if ae_times and unet_times:
         ae_st = _stats(ae_times)
         un_st = _stats(unet_times)
+        ae_fps = 1000.0 / ae_st["mean_ms"]
+        un_fps = 1000.0 / un_st["mean_ms"]
         print(
-            f"[stages]  AE={ae_st['mean_ms']:.2f} +/- {ae_st['std_ms']:.2f} ms | "
-            f"U-Net={un_st['mean_ms']:.2f} +/- {un_st['std_ms']:.2f} ms"
+            f"[stages]  AE={ae_st['mean_ms']:.2f} +/- {ae_st['std_ms']:.2f} ms ({ae_fps:.2f} FPS) | "
+            f"U-Net={un_st['mean_ms']:.2f} +/- {un_st['std_ms']:.2f} ms ({un_fps:.2f} FPS)"
         )
     else:
         ae_st = None
