@@ -1,0 +1,5 @@
+logs/
+__pycache__/
+*.pyc
+hw_out*.npz
+.DS_Store
